@@ -2555,6 +2555,29 @@
   },
   {
     "model": "dfd-1mw",
+    "sequence": "EVEJSN",
+    "labels": [
+      "Earth",
+      "Venus",
+      "Earth",
+      "Jupiter",
+      "Saturn",
+      "Neptune"
+    ],
+    "cost_label": "Propellant",
+    "cost_units": "kg",
+    "counts": "cruise thrust + capture spiral, 5 N @ 10,000 s",
+    "wet_mass_kg": 20000.0,
+    "n_points": 7,
+    "n_front": 3,
+    "n_detail": 7,
+    "size_mb": 0.04,
+    "best_cost": 4961.978971115201,
+    "best_tof_years": 16.56860221303454,
+    "path": "data/dfd-1mw/EVEJSN/cloud.json"
+  },
+  {
+    "model": "dfd-1mw",
     "sequence": "EVEMJSN",
     "labels": [
       "Earth",
@@ -2727,12 +2750,12 @@
     "cost_units": "kg",
     "counts": "cruise thrust + capture spiral, 5 N @ 10,000 s",
     "wet_mass_kg": 20000.0,
-    "n_points": 1,
-    "n_front": 1,
-    "n_detail": 1,
-    "size_mb": 0.01,
-    "best_cost": 9744.846406909794,
-    "best_tof_years": 15.595214220886202,
+    "n_points": 3,
+    "n_front": 3,
+    "n_detail": 3,
+    "size_mb": 0.02,
+    "best_cost": 5812.632042077803,
+    "best_tof_years": 16.51462019062938,
     "path": "data/dfd-1mw/EVVEESN/cloud.json"
   },
   {
