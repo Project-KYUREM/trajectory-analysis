@@ -104,3 +104,8 @@ dl.assumptions dd { margin: 0; }
 .grid.colhead .counts { text-transform: none; letter-spacing: 0; display: block; margin-top: 2px; }
 table.mission tr.sub td, table.mission tr.sub th { border-top: 1px solid var(--ink-2); font-weight: 600; }
 table.mission tr.total td, table.mission tr.total th { color: var(--ink); font-weight: 650; }
+label.toggle { font-size: 13px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px;
+  cursor: pointer; user-select: none; }
+label.toggle input { accent-color: var(--accent-2); margin: 0; }
+.note { font-size: 12px; color: var(--ink-2); margin: 4px 0 0; }
+.kpi.on { outline: 1.5px solid var(--accent-2); outline-offset: 4px; border-radius: 4px; }

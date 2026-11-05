@@ -7,10 +7,12 @@ A run directory ``docs/data/<model>/<sequence>/`` holds three files:
   binary point table.
 * ``points.bin.gz``: every plotted point as gzipped little-endian columns, in
   this order (so each typed array is aligned): ``launch_mjd2000`` float64,
-  ``cost`` float32, ``tof_days`` float32, ``index`` uint32 (the point's
+  ``cost`` float32, ``tof_days`` float32, the remaining mass fractions
+  ``frac_arrival`` and ``frac_orbit`` (of the launch mass, before and after
+  capture at the destination) and ``vinf_arrival`` (km/s) float32, ``index`` uint32 (the point's
   position in the raw ``results/.../pareto.json``, which also names it:
   ``p00042``) and ``flags`` uint8 (1 Pareto, 2 polished, 4 described). About
-  21 bytes per point before compression, against ~125 as JSON objects.
+  33 bytes per point before compression, against ~150 as JSON objects.
 * ``detail.json.gz``: ``{point id: trajectory.describe() output}``, gzipped;
   the repeated key names compress ~5-10x.
 
@@ -32,8 +34,11 @@ import paths
 POINTS_FILE = 'points.bin.gz'
 DETAIL_FILE = 'detail.json.gz'
 COLUMNS = (('launch_mjd2000', '<f8'), ('cost', '<f4'), ('tof_days', '<f4'),
+           ('frac_arrival', '<f4'), ('frac_orbit', '<f4'), ('vinf_arrival', '<f4'),
            ('index', '<u4'), ('flags', 'u1'))
 FLAGS = {'pareto': 1, 'polished': 2, 'detail': 4}
+# Float columns a point may lack (runs published before they existed): NaN.
+OPTIONAL = ('frac_arrival', 'frac_orbit', 'vinf_arrival')
 
 
 def point_id(index):
@@ -49,7 +54,8 @@ def write_run(directory, meta, points, detail):
         meta (dict): Run metadata; must not contain ``points`` or ``detail``.
         points (list[dict]): Records with ``id`` (``p<index>``), ``cost``,
             ``tof_days``, ``launch_mjd2000``, ``pareto``, ``polished`` and
-            ``detail``.
+            ``detail``, and optionally ``frac_arrival``, ``frac_orbit`` and
+            ``vinf_arrival`` (km/s; NaN when missing).
         detail (dict): Point id to trajectory description.
 
     Returns:
@@ -61,6 +67,7 @@ def write_run(directory, meta, points, detail):
         'launch_mjd2000': np.array([p['launch_mjd2000'] for p in points], '<f8'),
         'cost': np.array([p['cost'] for p in points], '<f4'),
         'tof_days': np.array([p['tof_days'] for p in points], '<f4'),
+        **{name: np.array([p.get(name, np.nan) for p in points], '<f4') for name in OPTIONAL},
         'index': np.array([int(p['id'][1:]) for p in points], '<u4'),
         'flags': np.array([sum(bit for name, bit in FLAGS.items() if p.get(name))
                            for p in points], 'u1'),
@@ -101,6 +108,7 @@ def read_run(directory):
     points = [dict(id=point_id(int(cols['index'][i])), cost=float(cols['cost'][i]),
                    tof_days=float(cols['tof_days'][i]),
                    launch_mjd2000=float(cols['launch_mjd2000'][i]),
+                   **{name: float(cols[name][i]) for name in OPTIONAL if name in cols},
                    **{name: bool(cols['flags'][i] & bit) for name, bit in flags.items()})
               for i in range(n)]
     detail = json.loads(gzip.decompress((directory / meta['detail_file']).read_bytes()))

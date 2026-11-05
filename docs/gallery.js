@@ -9,9 +9,22 @@ const RETIRED = ['capture', 'ballistic'];
 const modelRank = m => (MODEL_ORDER.includes(m) ? MODEL_ORDER.indexOf(m) : MODEL_ORDER.length);
 const liveRuns = runs => runs.filter(run => !RETIRED.includes(run.model));
 
-// "4,461 kg in orbit" when the run's cost is propellant out of a known launch mass.
-const inOrbit = (run, cost) => (run.wet_mass_kg && run.cost_units === 'kg'
-  ? ` → ${fmtInt(run.wet_mass_kg - cost)} kg in orbit` : '');
+// Best remaining mass fractions of a run; runs published before the fractions
+// existed get the in-orbit one from their cheapest propellant.
+function bestFractions(run) {
+  const orbit = run.best_frac_orbit ?? (run.wet_mass_kg && run.cost_units === 'kg'
+    ? 1 - run.best_cost / run.wet_mass_kg : null);
+  const orbitYr = run.best_frac_orbit_tof_years ?? run.best_tof_years;
+  return { arrival: run.best_frac_arrival, arrivalYr: run.best_frac_arrival_tof_years, orbit, orbitYr };
+}
+
+function cardStats(run) {
+  const f = bestFractions(run);
+  const yr = v => (v == null ? '' : ` · ${v.toFixed(1)} yr`);
+  const orbit = `<div class="stat">most left in orbit: <b>${fmtPct(f.orbit)}</b>${yr(f.orbitYr)}</div>`;
+  if (!run.capture_toggle) return orbit;
+  return `<div class="stat">most left at entry interface: <b>${fmtPct(f.arrival)}</b>${yr(f.arrivalYr)}</div>` + orbit;
+}
 
 loadJSON('data/index.json').then(all => {
   const runs = liveRuns(all);
@@ -63,8 +76,8 @@ loadJSON('data/index.json').then(all => {
       card.innerHTML = `
         <div class="model">${run.model}</div>
         <div class="seq">${run.sequence}</div>
-        <div class="stat">cheapest: <b>${fmtCost(run.best_cost, run.cost_units)}</b>${inOrbit(run, run.best_cost)}</div>
-        <div class="stat">in <b>${run.best_tof_years.toFixed(1)} yr</b> · ${run.n_front} on front of ${fmtInt(run.n_points)}</div>`;
+        ${cardStats(run)}
+        <div class="stat">${fmtInt(run.n_points)} trajectories</div>`;
       grid.appendChild(card);
     });
     gallery.appendChild(grid);

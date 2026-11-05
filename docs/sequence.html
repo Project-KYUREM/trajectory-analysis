@@ -17,13 +17,14 @@
   <div class="run-wrap">
     <div class="panel">
       <div class="controls">
-        <button id="axTrade" class="on">Cost vs time of flight</button>
+        <button id="axTrade" class="on">Mass left vs time of flight</button>
         <button id="axPork">Launch / arrival porkchop</button>
         <span class="spacer"></span>
         <button id="frontOnly">Front only</button>
       </div>
       <div id="scatter"></div>
-      <p class="muted" id="scatterHint">Each dot is one trajectory. Ringed: Pareto-optimal (least propellant for its trip time); large ring: locally refined. Click a ringed dot for its details.</p>
+      <p class="muted" id="scatterHint">Each dot is one trajectory. Ringed: the most mass left for its trip time; large ring: locally refined. Click a ringed dot for its details.</p>
+      <p class="note" id="viewNote"></p>
     </div>
     <div class="panel detail">
       <div id="detailHead"><p class="placeholder">Select a trajectory on the left.</p></div>

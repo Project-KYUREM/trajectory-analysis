@@ -24,7 +24,7 @@ import trajectory
 _PRECISION = {
     'r_eclip_m': 0, 'v_eclip_ms': 4, 'vinf_vec_eclip_ms': 4, 'xyz': 0,
     'epoch_mjd2000': 6, 'dt_days': 6, 'launch_mjd2000': 4,
-    'cost': 3, 'tof_days': 3,
+    'cost': 3, 'tof_days': 3, 'frac_arrival': 5, 'frac_orbit': 5,
 }
 
 
@@ -74,11 +74,23 @@ def discover_runs(model_filter=None, sequence_filter=None):
     return runs
 
 
+def fraction_front(points, key):
+    """Return the ids of the points no other beats on both ``key`` (higher) and time of flight."""
+    best, ids = -np.inf, set()
+    for p in sorted((p for p in points if np.isfinite(p.get(key, np.nan))),
+                    key=lambda p: (p['tof_days'], -p[key])):
+        if p[key] > best:
+            best = p[key]
+            ids.add(p['id'])
+    return ids
+
+
 def select_detail(points, per_bin=2, bins=14):
     """Flag in place which points get a full trajectory description.
 
-    Every front and polished point is flagged, plus the ``per_bin`` cheapest
-    dominated points in each time-of-flight bin.
+    Every front and polished point is flagged, including the fronts of both
+    remaining mass fractions (the site plots those), plus the ``per_bin``
+    cheapest dominated points in each time-of-flight bin.
 
     Args:
         points (list[dict]): Compact point records with ``pareto``, ``polished``,
@@ -87,8 +99,9 @@ def select_detail(points, per_bin=2, bins=14):
         bins (int, optional): Number of equal-width time-of-flight bins.
             Defaults to 14.
     """
+    fronts = fraction_front(points, 'frac_arrival') | fraction_front(points, 'frac_orbit')
     for p in points:
-        p['detail'] = p['pareto'] or p['polished']
+        p['detail'] = p['pareto'] or p['polished'] or p['id'] in fronts
     tofs = np.array([p['tof_days'] for p in points])
     edges = np.linspace(tofs.min(), tofs.max(), bins + 1)
     for lo, hi in zip(edges[:-1], edges[1:]):
@@ -147,6 +160,11 @@ def publish_run(model_name, sequence):
               for i, p in enumerate(raw['points']) if p.get('feasible', True)]
     if not points:
         raise ValueError("no feasible point in the run")
+    fractions = models.fraction_evaluator(model_name, sequence)
+    for p in points:
+        f = fractions(p['x'])
+        p.update(frac_arrival=f['frac_arrival'], frac_orbit=f['frac_orbit'],
+                 vinf_arrival=f['vinf_arrival_kms'])
     select_detail(points)
 
     detail = {}
@@ -161,6 +179,7 @@ def publish_run(model_name, sequence):
     meta = dict(model=model_name, sequence=sequence, labels=raw['labels'],
                 cost_label=model.label, cost_units=model.units, counts=model.counts,
                 blurb=model.blurb, wet_mass_kg=mission.LAUNCH_MASS_KG,
+                capture_toggle=model.capture_toggle,
                 settings=raw.get('settings', {}),
                 frames=dict(eclip_to_eme=trajectory.ECLIP_TO_EME.tolist()))
     size = sitedata.write_run(paths.docs_run_dir(model_name, sequence), compact(meta),
@@ -168,9 +187,22 @@ def publish_run(model_name, sequence):
 
     front = [p for p in points if p['pareto']]
     best = min(front, key=lambda p: p['cost'])
+
+    def best_fraction(key):
+        """The highest fraction of ``key`` in the run and its time of flight."""
+        finite = [p for p in points if np.isfinite(p[key])]
+        if not finite:
+            return None, None
+        top = max(finite, key=lambda p: p[key])
+        return round(top[key], 5), round(top['tof_days'] / 365.25, 3)
+
+    frac_arr, frac_arr_yr = best_fraction('frac_arrival')
+    frac_orb, frac_orb_yr = best_fraction('frac_orbit')
     return dict(model=model_name, sequence=sequence, labels=raw['labels'],
                 cost_label=model.label, cost_units=model.units, counts=model.counts,
-                wet_mass_kg=mission.LAUNCH_MASS_KG,
+                wet_mass_kg=mission.LAUNCH_MASS_KG, capture_toggle=model.capture_toggle,
+                best_frac_arrival=frac_arr, best_frac_arrival_tof_years=frac_arr_yr,
+                best_frac_orbit=frac_orb, best_frac_orbit_tof_years=frac_orb_yr,
                 n_points=len(points), n_front=len(front), n_detail=len(detail),
                 size_mb=round(size / 1e6, 2),
                 best_cost=best['cost'], best_tof_years=best['tof_days'] / 365.25,
@@ -206,7 +238,8 @@ def merge_index(new_entries, replace=False):
             if key not in merged and (paths.DOCS_DIR / old['path']).is_file():
                 model = models.get(old['model'])   # refresh the model's site labels
                 merged[key] = dict(old, cost_label=model.label, counts=model.counts,
-                                   wet_mass_kg=mission.LAUNCH_MASS_KG)
+                                   wet_mass_kg=mission.LAUNCH_MASS_KG,
+                                   capture_toggle=model.capture_toggle)
                 kept += 1
     return [merged[k] for k in sorted(merged)], kept
 

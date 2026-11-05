@@ -73,6 +73,17 @@ Every published model flies the same mission and is scored the same way:
 - **Cost:** propellant burned from launch to that orbit, in kg. Mass in
   orbit = 20,000 kg − cost.
 - **Time of flight:** launch → in orbit.
+- **What the site plots:** the remaining mass fraction, mass left ÷ 20,000 kg
+  (dry hardware included, so an upper bound on payload).
+  - Chemical: at the Neptune entry interface by default, to trade aerocapture
+    or other non-propulsive capture against the insertion burn; the
+    "subtract orbit-insertion burn" box shows it in the target orbit. The
+    search minimised propellant including insertion, so the entry-interface
+    view is those trajectories without the burn, not a separate search.
+  - DFD: in the target orbit, capture spiral included.
+  - `publish.py` computes both fractions and the arrival v-infinity for every
+    point (`models.fraction_evaluator`); runs published earlier show only the
+    in-orbit fraction until republished.
 
 | model | trajectory | what the propellant pays for |
 |-------|------------|------------------------------|
@@ -101,6 +112,50 @@ delete `docs/data/capture` and `docs/data/ballistic` to remove the files.
 
 Sequences are strings over the body registry (`V E M J S U N`), Earth first,
 destination last: `EVEEJN`, `EVEJN`, `EVJN`, `EVVEJN`, `EJN`, `EJUN`, `EN`, …
+
+## Flying a DFD trajectory in STK Astrogator
+
+Two steps: a plan file from the repo, then an STK 13 script that builds and
+targets the mission from it.
+
+```bash
+# 1. in the repo environment (WSL, with the SPICE kernels): the cheapest
+#    feasible point of a run, a point by id, or a "full data (JSON)" export
+python orbit_planning/astrogator_plan.py --model dfd --sequence EJSN --out /mnt/c/stk/plan.json
+python orbit_planning/astrogator_plan.py --model dfd --sequence EJSN --point p24014 --out /mnt/c/stk/plan.json
+python orbit_planning/astrogator_plan.py ~/Downloads/dfd_EJSN_p24014.json --out /mnt/c/stk/plan.json
+```
+```bat
+:: 2. on Windows, in the Python that has ansys.stk.core (the wheel shipped with STK 13)
+:: build and fly the plan as is, then target every leg, apply and save
+python scripts\stk_astrogator.py C:\stk\plan.json --mode nominal
+python scripts\stk_astrogator.py C:\stk\plan.json
+```
+
+- **The plan** (`astrogator_plan.py`) turns each Sims-Flanagan impulse into a
+  constant-thrust finite burn centred on its segment.
+  - Flown as real burns, months-long burns near the Sun drift by up to
+    10^8 km from the impulsive solution, so each leg is re-aimed: a
+    least-squares fit of every burn's direction and length makes the leg end
+    at the solution's position and velocity (Sun-only gravity, as the
+    solution). The report prints the miss before and after, normally under a
+    km after, and the propellant difference.
+  - Departure is the launcher's C3 = 0 parabola at a 200 km Earth perigee, two
+    days before the first burn. Each flyby target is the periapsis rebuilt
+    from the solution's incoming and outgoing v-infinity and flyby radius;
+    the arrival target is the target orbit's periapsis radius.
+  - Everything is in km, km/s, kg, N, ICRF axes and UTCG epochs.
+- **The STK script** (`scripts/stk_astrogator.py`) builds an engine model,
+  satellite `DFD` with Astrogator, an Initial State, and one Target Sequence
+  per leg (coasts and finite burns on the `Heliocentric` full-ephemeris
+  propagator, ending at periapsis about the next body).
+  - Each leg's Differential Corrector varies the thrust direction of its last
+    `--controls` (3) burns to hit the flyby periapsis x, y, z relative to the
+    planet; the last leg targets the Neptune periapsis radius.
+  - `--mode nominal` flies the plan without targeting, `--mode once` reports
+    the misses, and the default iterates, applies and saves the scenario.
+  - The Q-law capture spiral is not part of the plan; its delta-v and
+    duration are in the plan's `arrival` note.
 
 ## Low-thrust: Direct Fusion Drive to Neptune orbit (`dfd`)
 
@@ -245,6 +300,8 @@ drawn as the coasts between Sims-Flanagan impulses).
 | `orbit_planning/paths.py`       | filesystem layout + default matrix (kernel-free) |
 | `orbit_planning/mission.py`     | SPICE kernels, body registry, sequences, launch-window slicing |
 | `orbit_planning/models.py`      | the models: build / decode / cost / objective, `problem()`, `evaluate()`; the DFD vehicle |
+| `orbit_planning/astrogator_plan.py` | a DFD trajectory as an STK Astrogator plan: finite burns re-aimed to match the solution, flyby and arrival targets |
+| `scripts/stk_astrogator.py`     | STK 13 (PySTK): builds and targets the Astrogator mission from a plan |
 | `orbit_planning/lowthrust.py`   | Sims-Flanagan gravity-assist problem, DFD engine presets, Q-law capture simulation and its cached table |
 | `orbit_planning/search.py`      | archipelago, MBH polish, parallel polish pool, shared CLI |
 | `orbit_planning/optimize.py`    | single-objective search (+ `--sweep`) |

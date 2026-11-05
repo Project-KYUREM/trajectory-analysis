@@ -186,6 +186,10 @@ class Model:
             Defaults to 0.03.
         polish_pad_days (float, optional): Default launch-date half-window of
             that polish (``--polish-pad-days``). Defaults to 45 days.
+        capture_toggle (bool, optional): Whether the site offers the mass
+            fraction both before and after capture (a propulsive capture that
+            a non-propulsive one could replace). Defaults to False: the
+            fraction in orbit only.
     """
     name: str
     label: str
@@ -205,6 +209,7 @@ class Model:
     assumptions: Optional[dict] = None
     polish_band: float = 0.03
     polish_pad_days: float = 45.0
+    capture_toggle: bool = False
 
 
 # -------------------------------------------------------------------- chem --
@@ -506,7 +511,7 @@ MODELS = {m.name: m for m in (
           objective=dict(kind='chemical_propellant', **CHEM),
           build=_build_chem, decode=_decode_chem,
           cost_of=lambda f: chem_propellant_kg(f[0]),   # the search minimises total delta-v
-          launch_vinf_kms=[0.0, CHEM['vinf_max_kms']],
+          launch_vinf_kms=[0.0, CHEM['vinf_max_kms']], capture_toggle=True,
           assumptions=dict(CHEM)),
     Model(name='nep',
           label='Propellant mass',
@@ -674,3 +679,51 @@ def evaluator(name, sequence, launch_window=None, tof_days=None):
 def evaluate(name, sequence, x, launch_window=None, tof_days=None):
     """Score one decision vector on the true problem (see ``evaluator``)."""
     return evaluator(name, sequence, launch_window, tof_days)(x)
+
+
+def fraction_evaluator(name, sequence):
+    """Return a function giving a decision vector's remaining mass fractions.
+
+    The fractions are of the launch mass (20 t at Earth escape):
+
+    * ``frac_arrival``: what is left on arrival at the destination's entry
+      interface, before any capture (chemical: before the insertion burn, so
+      a non-propulsive capture such as aerocapture can be traded against it;
+      DFD: the same as ``frac_orbit``, the capture spiral being part of the
+      low-thrust design);
+    * ``frac_orbit``: what is left in the target orbit;
+    * ``vinf_arrival_kms``: arrival v-infinity, which sets the entry speed.
+
+    Args:
+        name (str): A decodable model with a mass budget (``chem``, ``dfd``,
+            ``dfd-1mw``).
+        sequence (str): Sequence string.
+
+    Returns:
+        Callable[[Sequence[float]], dict]: Maps ``x`` to the three values, or to
+        NaNs when the vector cannot be evaluated.
+    """
+    udp = build(name, sequence)
+    nan = dict(frac_arrival=float('nan'), frac_orbit=float('nan'), vinf_arrival_kms=float('nan'))
+    if isinstance(udp, ChemUDP):
+        def fractions(x):
+            """Fractions from the chemical burn budget."""
+            try:
+                b = udp.budget(list(x))
+            except Exception:
+                return nan
+            wet, ins = CHEM['wet_mass_kg'], b['burns'][-1]
+            return dict(frac_arrival=(ins['mass_after_kg'] + ins['propellant_kg']) / wet,
+                        frac_orbit=ins['mass_after_kg'] / wet, vinf_arrival_kms=b['vinf_arr_ms'] / 1e3)
+        return fractions
+    if isinstance(udp, lowthrust.MgaLowThrust):
+        def fractions(x):
+            """Fraction from the low-thrust capture table (spiral included)."""
+            try:
+                cap = udp.capture(list(x))
+            except Exception:
+                return nan
+            frac = cap['final_mass_kg'] / udp.sc.wet_mass_kg
+            return dict(frac_arrival=frac, frac_orbit=frac, vinf_arrival_kms=cap['vinf_ms'] / 1e3)
+        return fractions
+    raise ValueError(f"model {name!r} has no mass budget")

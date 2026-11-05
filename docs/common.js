@@ -64,14 +64,17 @@ async function loadCloud(dir) {
     offset += Type.BYTES_PER_ELEMENT * head.n;
   });
   const flag = head.flags;
+  // Float columns only newer runs carry (remaining mass fractions, arrival v-infinity).
+  const extra = ['frac_arrival', 'frac_orbit', 'vinf_arrival'].filter(name => cols[name]);
   const points = new Array(head.n);
   for (let i = 0; i < head.n; i++) {
     const f = cols.flags[i];
-    points[i] = {
+    const p = points[i] = {
       id: 'p' + String(cols.index[i]).padStart(5, '0'),
       cost: cols.cost[i], tof_days: cols.tof_days[i], launch_mjd2000: cols.launch_mjd2000[i],
       pareto: !!(f & flag.pareto), polished: !!(f & flag.polished), detail: !!(f & flag.detail),
     };
+    extra.forEach(name => { p[name] = cols[name][i]; });
   }
   return { ...cloud, points, detail };
 }
@@ -82,4 +85,56 @@ function download(name, text) {
   link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+// --- remaining mass fraction ------------------------------------------------
+// Every plot shows the fraction of the 20 t launch mass left. Chemical runs
+// (capture_toggle) show it at the destination's entry interface by default,
+// so a non-propulsive capture can be traded against the insertion burn; the
+// "subtract orbit insertion" box shows it in the target orbit. DFD runs show
+// the fraction in orbit only (their capture spiral is part of the design).
+const CAPTURE_KEY = 'kyurem.subtractInsertion';
+function subtractInsertion() { try { return localStorage.getItem(CAPTURE_KEY) === '1'; } catch { return false; } }
+function setSubtractInsertion(on) { try { localStorage.setItem(CAPTURE_KEY, on ? '1' : '0'); } catch { /* private mode */ } }
+
+// The fraction field a run's points are plotted by, under the current box.
+const fractionKey = run => (run.capture_toggle && !subtractInsertion() ? 'frac_arrival' : 'frac_orbit');
+const fractionLabel = (run, body = 'Neptune') => (fractionKey(run) === 'frac_arrival'
+  ? `Mass left at ${body} entry interface (% of launch)` : `Mass left in ${body} orbit (% of launch)`);
+const fmtPct = f => (f == null || !Number.isFinite(f) ? '—' : `${(100 * f).toFixed(1)} %`);
+
+// Runs published before the fractions existed: the in-orbit fraction follows
+// from the propellant (cost, kg) and the launch mass; the arrival one does not.
+function fillFractions(points, run) {
+  const wet = run.wet_mass_kg || 20000;
+  points.forEach(p => {
+    if (!Number.isFinite(p.frac_orbit) && run.cost_units === 'kg' && Number.isFinite(p.cost)) {
+      p.frac_orbit = 1 - p.cost / wet;
+    }
+  });
+}
+
+// Ids of the points no other beats on both the fraction (higher) and time of flight.
+function fractionFront(points, key) {
+  const ids = new Set();
+  let best = -Infinity;
+  points.filter(p => Number.isFinite(p[key]))
+    .sort((a, b) => a.tof_days - b.tof_days || b[key] - a[key])
+    .forEach(p => { if (p[key] > best) { best = p[key]; ids.add(p.id); } });
+  return ids;
+}
+
+// The "subtract orbit insertion" checkbox; calls onChange after a toggle.
+function captureToggle(container, onChange) {
+  const label = document.createElement('label');
+  label.className = 'toggle';
+  label.title = 'Off: mass at the entry interface, before any capture (to trade aerocapture or other ' +
+                'non-propulsive capture). On: minus the propellant of the chemical periapsis burn ' +
+                'into the target orbit.';
+  label.innerHTML = '<input type="checkbox"> subtract orbit-insertion burn';
+  const box = label.querySelector('input');
+  box.checked = subtractInsertion();
+  box.onchange = () => { setSubtractInsertion(box.checked); onChange(); };
+  container.appendChild(label);
+  return box;
 }

@@ -2,8 +2,12 @@
 // All data is precomputed by publish.py; trajectories are rebuilt in-browser
 // from arc states with kepler.js.
 
-const HINT = 'Each dot is one trajectory. Ringed: Pareto-optimal (least propellant for its trip ' +
-             'time); large ring: locally refined. Click a ringed dot for its details.';
+const HINT = 'Each dot is one trajectory. Ringed: the most mass left for its trip time; large ring: ' +
+             'locally refined. Click a ringed dot for its details.';
+const ARRIVAL_NOTE = 'Entry-interface view: the search minimised propellant including the insertion ' +
+                     'burn; this removes that burn from the same trajectories (it is not a separate ' +
+                     'search for the most mass at arrival). Hover shows the arrival v∞, which sets the ' +
+                     'entry speed.';
 
 const state = {
   model: null, seq: null,        // which run
@@ -33,6 +37,16 @@ async function main() {
   ]);
   document.getElementById('crumb').textContent =
     `${state.seq} · ${state.cloud.labels.join(' → ')} · ${state.cloud.blurb}`;
+  fillFractions(state.cloud.points, state.cloud);
+  if (state.cloud.capture_toggle) {
+    const spacer = document.querySelector('.run-wrap .controls .spacer');
+    const holder = document.createElement('span');
+    spacer.before(holder);
+    captureToggle(holder, () => {
+      drawScatter();
+      if (state.selected) showDetail(state.selected);
+    });
+  }
   bindControls();
   drawScatter();
   // Deep link from the "Best by trip time" tab: ?pt=<point id> opens that trajectory.
@@ -49,18 +63,31 @@ main().catch(error => {
 function drawScatter() {
   const t = theme();
   const cloud = state.cloud;
-  const points = state.shown = state.frontOnly ? cloud.points.filter(p => p.pareto) : cloud.points;
+  const key = fractionKey(cloud);
+  const front = fractionFront(cloud.points, key);
+  const all = cloud.points.filter(p => Number.isFinite(p[key]));
+  const points = state.shown = state.frontOnly ? all.filter(p => front.has(p.id)) : all;
   const trade = state.axis === 'trade';
+  const note = document.getElementById('viewNote');
+  note.textContent = key === 'frac_arrival' ? ARRIVAL_NOTE : '';
+  if (!all.length) {
+    note.textContent = 'This run was published before the entry-interface mass existed: tick ' +
+                       '"subtract orbit-insertion burn", or republish it with publish.py.';
+  }
 
   const x = points.map(p => trade ? p.tof_days / 365.25 : p.launch_mjd2000);
-  const y = points.map(p => trade ? p.cost : p.launch_mjd2000 + p.tof_days);
+  const y = points.map(p => trade ? 100 * p[key] : p.launch_mjd2000 + p.tof_days);
+  const masses = p => (cloud.capture_toggle
+    ? `${fmtPct(p.frac_arrival)} at entry interface<br>${fmtPct(p.frac_orbit)} in orbit`
+    : `${fmtPct(p.frac_orbit)} in orbit`) +
+    (Number.isFinite(p.vinf_arrival) ? `<br>arrival v∞ ${p.vinf_arrival.toFixed(2)} km/s` : '');
   const hover = points.map(p => {
-    const flags = (p.pareto ? '<br>Pareto-optimal' : '') + (p.polished ? '<br>locally refined' : '') +
+    const flags = (front.has(p.id) ? '<br>on the front' : '') + (p.polished ? '<br>locally refined' : '') +
                   (p.detail ? '' : '<br>(not detailed)');
     return trade
-      ? `${fmtCost(p.cost, cloud.cost_units)}<br>${(p.tof_days / 365.25).toFixed(2)} yr${flags}`
+      ? `${masses(p)}<br>${(p.tof_days / 365.25).toFixed(2)} yr${flags}`
       : `launch ${isoDay(mjd2000ToDate(p.launch_mjd2000))}<br>arrival ` +
-        `${isoDay(mjd2000ToDate(p.launch_mjd2000 + p.tof_days))}<br>${fmtCost(p.cost, cloud.cost_units)}${flags}`;
+        `${isoDay(mjd2000ToDate(p.launch_mjd2000 + p.tof_days))}<br>${masses(p)}${flags}`;
   });
   const selectedIndex = points.findIndex(p => p.id === state.selected);
 
@@ -68,11 +95,11 @@ function drawScatter() {
     type: 'scattergl', mode: 'markers', x, y, text: hover, hoverinfo: 'text',
     customdata: points.map(p => p.id),
     marker: {
-      size: points.map(p => p.polished ? 11 : p.pareto ? 9 : 5),
-      color: points.map(p => p.cost), colorscale: 'Blues', reversescale: true, opacity: 0.85,
-      colorbar: { title: { text: cloud.cost_units, side: 'right', font: { color: t.ink2 } },
+      size: points.map(p => p.polished ? 11 : front.has(p.id) ? 9 : 5),
+      color: points.map(p => 100 * p[key]), colorscale: 'Blues', reversescale: true, opacity: 0.85,
+      colorbar: { title: { text: '% left', side: 'right', font: { color: t.ink2 } },
                   thickness: 12, len: 0.9, tickfont: { color: t.ink2 } },
-      line: { width: 1.4, color: points.map(p => p.pareto ? t.accent : 'rgba(0,0,0,0)') },
+      line: { width: 1.4, color: points.map(p => front.has(p.id) ? t.accent : 'rgba(0,0,0,0)') },
     },
     selectedpoints: selectedIndex >= 0 ? [selectedIndex] : null,
     selected: { marker: { opacity: 1, size: 16 } },
@@ -85,9 +112,12 @@ function drawScatter() {
   const layout = {
     paper_bgcolor: t.surface, plot_bgcolor: t.surface, font: { color: t.ink2 },
     margin: { l: 60, r: 10, t: 10, b: 50 }, hovermode: 'closest', clickmode: 'event',
-    xaxis: trade ? { title: 'Time of flight, launch → in orbit (years)', gridcolor: t.grid, zeroline: false }
+    xaxis: trade ? { title: key === 'frac_arrival' ? 'Time of flight, launch → arrival (years)'
+                                                   : 'Time of flight, launch → in orbit (years)',
+                     gridcolor: t.grid, zeroline: false }
                  : dateAxis('Launch (year)'),
-    yaxis: trade ? { title: `${cloud.cost_label} (${cloud.cost_units})`, gridcolor: t.grid, zeroline: false }
+    yaxis: trade ? { title: fractionLabel(cloud, cloud.labels[cloud.labels.length - 1]), gridcolor: t.grid,
+                     zeroline: false, ticksuffix: ' %' }
                  : dateAxis('Arrival (year)'),
   };
   Plotly.react('scatter', [trace], layout, { displayModeBar: false, responsive: true });
@@ -150,23 +180,24 @@ function budgetFromLowthrust(d) {
 
 function budgetTable(b, body, lowThrust) {
   const kg = v => `${fmtInt(v)} kg`;
+  const left = v => `${kg(v)} <span class="muted">${fmtPct(v / b.wet_mass_kg)}</span>`;
   const row = e => `<tr><td>${e.label}</td><td class="date">${isoDay(e.date)}</td><td class="num">${fmtInt(e.dv_ms)} m/s</td>
-    <td class="num">${kg(e.propellant_kg)}</td><td class="num">${kg(e.mass_after_kg)}</td></tr>`;
+    <td class="num">${kg(e.propellant_kg)}</td><td class="num">${left(e.mass_after_kg)}</td></tr>`;
   const sub = (label, part, cls = 'sub') => `<tr class="${cls}"><th colspan="2">${label}</th>
     <td class="num">${fmtInt(part.dv_ms)} m/s</td><td class="num">${kg(part.propellant_kg)}</td><td></td></tr>`;
   const phase = name => b.events.filter(e => e.phase === name).map(row).join('');
   return `<table class="mission">
     <tr><th>${lowThrust ? 'thrust phase' : 'burn'} (Isp ${fmtInt(b.isp_s)} s)</th><th>${lowThrust ? 'starts' : 'date'}</th><th class="num">Δv</th>
-        <th class="num">propellant</th><th class="num">mass after</th></tr>
+        <th class="num">propellant</th><th class="num">mass left (of launch)</th></tr>
     <tr><td>launch: launcher delivers to Earth escape (C3 = 0)</td><td></td><td class="num">—</td>
-        <td class="num">—</td><td class="num">${kg(b.wet_mass_kg)}</td></tr>
+        <td class="num">—</td><td class="num">${left(b.wet_mass_kg)}</td></tr>
     ${phase('to_destination')}
     ${sub(`subtotal: getting to ${body}`, b.to_destination)}
     ${phase('insertion')}
     ${sub(`subtotal: ${body} orbit insertion`, b.insertion)}
     <tr class="sub total"><th colspan="2">total</th>
       <td class="num">${fmtInt(b.to_destination.dv_ms + b.insertion.dv_ms)} m/s</td>
-      <td class="num">${kg(b.propellant_kg)}</td><td class="num">${kg(b.final_mass_kg)}</td></tr>
+      <td class="num">${kg(b.propellant_kg)}</td><td class="num">${left(b.final_mass_kg)}</td></tr>
   </table>`;
 }
 
@@ -190,15 +221,7 @@ function showDetail(id) {
     <h2>${cloud.sequence} <span class="muted">· ${cloud.model}</span></h2>
     <div class="muted">launch ${isoDay(launch.date)} · arrive ${isoDay(arrival.date)}` +
     `${arrival.orbit_date && isoDay(arrival.orbit_date) !== isoDay(arrival.date) ? ` · in orbit ${isoDay(arrival.orbit_date)}` : ''}</div>
-    <div class="kpis">
-      ${b ? kpi(`${fmtInt(b.propellant_kg)} kg`, `propellant, of ${fmtInt(b.wet_mass_kg)} kg`)
-          : kpi(fmtCost(d.cost, cloud.cost_units), cloud.cost_label)}
-      ${b ? kpi(`${fmtInt(b.to_destination.propellant_kg)} + ${fmtInt(b.insertion.propellant_kg)} kg`,
-                `to ${arrival.body} + orbit insertion`) : ''}
-      ${b ? kpi(`${fmtInt(b.final_mass_kg)} kg`, `in ${orbit}`) : ''}
-      ${kpi(`${d.totals.tof_years.toFixed(1)} yr`, 'launch → in orbit')}
-      ${kpi(fmtKms(arrival.vinf_ms), `arrival v∞ at ${arrival.body}`)}
-    </div>`;
+    <div class="kpis">${kpis(d, b, cloud, orbit)}</div>`;
   const legRows = d.legs.map((leg, i) => {
     const flyby = d.flybys[i];   // the flyby at this leg's end, if it is not the last leg
     const rp = flyby && flyby.rp_m ? `${fmtInt(flyby.rp_m / 1e3)} km (${flyby.rp_radii.toFixed(2)} R)` : '—';
@@ -240,7 +263,29 @@ function showDetail(id) {
                               'unselected.marker.opacity': 0.45 });
 }
 
-const kpi = (value, label) => `<div class="kpi"><div class="v">${value}</div><div class="l">${label}</div></div>`;
+const kpi = (value, label, on = false) =>
+  `<div class="kpi${on ? ' on' : ''}"><div class="v">${value}</div><div class="l">${label}</div></div>`;
+
+// Headline numbers: the remaining mass fraction(s) first, the one the plot shows outlined.
+function kpis(d, b, cloud, orbit) {
+  const arrival = d.arrival;
+  const tof = kpi(`${d.totals.tof_years.toFixed(1)} yr`, 'launch → in orbit');
+  const vinf = kpi(fmtKms(arrival.vinf_ms), `arrival v∞ at ${arrival.body}`);
+  if (!b) return kpi(fmtCost(d.cost, cloud.cost_units), cloud.cost_label) + tof + vinf;
+  const wet = b.wet_mass_kg;
+  const inOrbit = b.final_mass_kg / wet;
+  if (!cloud.capture_toggle) {
+    return kpi(fmtPct(inOrbit), `left in ${orbit} (${fmtInt(b.final_mass_kg)} kg)`, true) + tof + vinf +
+      kpi(`${fmtInt(b.propellant_kg)} kg`, 'propellant, cruise + capture spiral');
+  }
+  const atEntry = (wet - b.to_destination.propellant_kg) / wet;
+  const showing = fractionKey(cloud);
+  return kpi(fmtPct(atEntry), `left at ${arrival.body} entry interface (${fmtInt(atEntry * wet)} kg)`,
+             showing === 'frac_arrival') +
+    kpi(fmtPct(inOrbit), `left in ${orbit} after the insertion burn (${fmtInt(b.final_mass_kg)} kg)`,
+        showing === 'frac_orbit') +
+    tof + vinf;
+}
 
 function draw3d(d) {
   const t = theme();
