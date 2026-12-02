@@ -15,46 +15,52 @@ const HELP = {
 
 const fronts = { models: [], loaded: {}, plotlyReady: null, bound: false };
 
-// --- delta-V view -----------------------------------------------------------
-// The "show delta-V" box redraws the fronts as the ideal delta-V the mass
-// fraction stands for, dV = Isp g0 ln(1 / fraction). The Isp box overrides the
-// Isp for every model; left empty, each model uses its own (read from its
-// "counts" text, e.g. "Isp 350 s" or "5 N @ 10,000 s").
+// --- delta-V view and Isp --------------------------------------------------
+// A chemical run's raw result is its total delta-V; the published mass fraction
+// is that delta-V through the rocket equation at the model's Isp (350 s). The
+// "show delta-V" box plots the delta-V itself, dV = Isp_model g0 ln(1 / fraction),
+// which no Isp choice changes. The Isp box re-prices the same delta-V as mass
+// left at another Isp, fraction' = exp(-dV / (Isp g0)); it applies to impulsive
+// (chemical) models only, since a low-thrust trajectory is flown at its own Isp.
 const G0 = 9.80665;
 const DV_KEY = 'kyurem.showDeltaV', ISP_KEY = 'kyurem.deltaVIsp';
 const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
 const store = (key, value) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };
 const showDeltaV = () => stored(DV_KEY) === '1';
-function ownIsp(data) {
+function modelIsp(data) {
   const m = /Isp\s*([\d.,]+)\s*s|@\s*([\d.,]+)\s*s/.exec((data && data.counts) || '');
   const isp = m ? parseFloat((m[1] || m[2]).replace(/,/g, '')) : NaN;
-  return Number.isFinite(isp) && isp > 0 ? isp : 350;
+  return { isp: Number.isFinite(isp) && isp > 0 ? isp : 350, impulsive: !m || !!m[1] };
 }
+const ownIsp = data => modelIsp(data).isp;
+// The Isp the mass view is priced at: the typed one for a chemical model, else its own.
 function ispOf(data) {
   const typed = parseFloat(stored(ISP_KEY));
-  return Number.isFinite(typed) && typed > 0 ? typed : ownIsp(data);
+  return modelIsp(data).impulsive && Number.isFinite(typed) && typed > 0 ? typed : ownIsp(data);
 }
-// What a fraction is plotted as: percent of launch mass, or km/s of delta-V.
-const yOf = (f, data) => (showDeltaV() ? ispOf(data) * G0 * Math.log(1 / f) / 1000 : 100 * f);
+const dvOf = (f, data) => ownIsp(data) * G0 * Math.log(1 / f) / 1000;      // km/s, the raw delta-V
+const fracAt = (f, data) => (f > 0 ? Math.pow(f, ownIsp(data) / ispOf(data)) : f);
+// What a published fraction is plotted as: km/s of delta-V, or percent of launch mass.
+const yOf = (f, data) => (showDeltaV() ? dvOf(f, data) : 100 * fracAt(f, data));
 const fmtY = (f, data) => (showDeltaV()
-  ? (f > 0 && Number.isFinite(f) ? `${yOf(f, data).toFixed(2)} km/s` : '—') : fmtPct(f));
+  ? (f > 0 && Number.isFinite(f) ? `${dvOf(f, data).toFixed(2)} km/s` : '—') : fmtPct(fracAt(f, data)));
 
 function deltaVControls(holder, onChange) {
   const label = document.createElement('label');
   label.className = 'toggle';
-  label.title = 'Plot the ideal delta-V the mass fraction stands for, Isp × g0 × ln(launch mass ÷ mass left), ' +
-                'instead of the mass left.';
+  label.title = 'Plot the total delta-V of each trajectory instead of the mass left. It does not depend on the Isp box.';
   label.innerHTML = '<input type="checkbox"> show delta-V';
   const box = label.querySelector('input');
   box.checked = showDeltaV();
   const ispLabel = document.createElement('label');
   ispLabel.className = 'sub';
-  ispLabel.title = 'Isp used to turn mass fraction into delta-V. Empty: each model\'s own Isp.';
+  ispLabel.title = 'Isp the chemical delta-V is priced at to get the mass left. Empty: the model\'s own Isp. ' +
+                   'DFD models always use their own.';
   ispLabel.innerHTML = ' Isp <input type="text" inputmode="decimal" size="6" id="frontIsp"> s';
   const isp = ispLabel.querySelector('input');
   isp.value = stored(ISP_KEY) || '';
-  ispLabel.hidden = !box.checked;
-  box.onchange = () => { store(DV_KEY, box.checked ? '1' : '0'); ispLabel.hidden = !box.checked; onChange(); };
+  ispLabel.hidden = box.checked;       // the delta-V view does not depend on Isp
+  box.onchange = () => { store(DV_KEY, box.checked ? '1' : '0'); ispLabel.hidden = box.checked; onChange(); };
   isp.onchange = () => { store(ISP_KEY, isp.value.trim()); onChange(); };
   holder.append(label, ispLabel);
 }
@@ -183,12 +189,13 @@ function layoutFor(t, yTitle, extra = {}) {
 
 async function show(choice) {
   document.getElementById('frontHelp').textContent = (choice === ALL ? HELP.all : HELP.model) +
-    (showDeltaV() ? ' Delta-V view: Isp × g0 × ln(launch mass ÷ mass left), so the least delta-V is the most mass left.' : '');
+    (showDeltaV() ? ' Delta-V view: the total delta-V of each trajectory; the least delta-V is the most mass left.'
+                   : (ispOf({ counts: 'Isp 350 s' }) !== 350 ? ` Chemical mass re-priced at Isp ${ispOf({ counts: 'Isp 350 s' })} s.` : ''));
   return choice === ALL ? drawAll() : drawFronts(choice);
 }
 
 const hoverOf = (model, data, key) => p =>
-  `<b>${model}</b> · ${p.seq}<br>${showDeltaV() ? `${fmtY(p[key], data)} delta-V ${shownAs(data)} (Isp ${ispOf(data).toLocaleString()} s)<br>` : ''}${fmtPct(p[key])} left ${shownAs(data)}<br>${years(p.tof_days).toFixed(2)} yr` +
+  `<b>${model}</b> · ${p.seq}<br>${dvOf(p[key], data).toFixed(2)} km/s delta-V<br>${fmtPct(fracAt(p[key], data))} left ${shownAs(data)} (Isp ${ispOf(data).toLocaleString()} s)<br>${years(p.tof_days).toFixed(2)} yr` +
   (p.vinf_arrival != null ? `<br>arrival v∞ ${p.vinf_arrival.toFixed(2)} km/s` : '');
 
 // Every model's combined front on one chart.
@@ -291,8 +298,9 @@ async function drawFronts(model) {
     yshift: 14, xanchor: 'left', font: { size: 11, color: t.ink2 },
   }));
 
-  Plotly.react(plot, traces, layoutFor(t, dv ? `Delta-V at Isp ${ispOf(data).toLocaleString()} s, ${shownAs(data)} (km/s)`
-                                   : `Mass left ${shownAs(data)} (% of launch)`, { annotations }),
+  Plotly.react(plot, traces, layoutFor(t, dv ? `Delta-V, ${shownAs(data)} (km/s)`
+                                   : `Mass left ${shownAs(data)} (% of launch)` +
+                                     (ispOf(data) !== ownIsp(data) ? ` at Isp ${ispOf(data).toLocaleString()} s` : ''), { annotations }),
                { displayModeBar: false, responsive: true });
   bindClicks(plot);
 
