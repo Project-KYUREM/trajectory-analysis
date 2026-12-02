@@ -38,8 +38,18 @@ function ispOf(data) {
   const typed = parseFloat(stored(ISP_KEY));
   return modelIsp(data).impulsive && Number.isFinite(typed) && typed > 0 ? typed : ownIsp(data);
 }
-const dvOf = (f, data) => ownIsp(data) * G0 * Math.log(1 / f) / 1000;      // km/s, the raw delta-V
-const fracAt = (f, data) => (f > 0 ? Math.pow(f, ownIsp(data) / ispOf(data)) : f);
+// "from 200 km LEO": the chemical model burns at a 200 km perigee of the C3 = 0 escape
+// orbit, so starting from a 200 km circular orbit instead adds escape speed minus
+// circular speed there to every chemical trajectory. Not applied to low-thrust models
+// (they would spiral out, which the runs do not model) or to the mass view (still
+// relative to the 20 t at Earth escape).
+const LEO_KEY = 'kyurem.fromLeo';
+const MU_EARTH = 398600.4418, R_LEO = 6378.0 + 200;                         // km^3/s^2, km
+const LEO_DV = (Math.SQRT2 - 1) * Math.sqrt(MU_EARTH / R_LEO);              // km/s, about 3.22
+const fromLeo = () => stored(LEO_KEY) === '1';
+const leoAdds = data => fromLeo() && modelIsp(data).impulsive;
+const dvOf = (f, data) => ownIsp(data) * G0 * Math.log(1 / f) / 1000 + (leoAdds(data) ? LEO_DV : 0);   // km/s
+const fracAt = (f, data) => (f > 0 ? Math.pow(f, ownIsp(data) / ispOf(data)) : f);   // from C3 = 0 always
 // What a published fraction is plotted as: km/s of delta-V, or percent of launch mass.
 const yOf = (f, data) => (showDeltaV() ? dvOf(f, data) : 100 * fracAt(f, data));
 const fmtY = (f, data) => (showDeltaV()
@@ -59,10 +69,19 @@ function deltaVControls(holder, onChange) {
   ispLabel.innerHTML = ' Isp <input type="text" inputmode="decimal" size="6" id="frontIsp"> s';
   const isp = ispLabel.querySelector('input');
   isp.value = stored(ISP_KEY) || '';
-  ispLabel.hidden = box.checked;       // the delta-V view does not depend on Isp
-  box.onchange = () => { store(DV_KEY, box.checked ? '1' : '0'); ispLabel.hidden = box.checked; onChange(); };
+  const leoLabel = document.createElement('label');
+  leoLabel.className = 'toggle';
+  leoLabel.title = `Count chemical delta-V from a 200 km circular Earth orbit instead of Earth escape (C3 = 0): ` +
+                   `adds ${LEO_DV.toFixed(2)} km/s. DFD models and the mass view are unchanged.`;
+  leoLabel.innerHTML = '<input type="checkbox"> from 200 km LEO';
+  const leo = leoLabel.querySelector('input');
+  leo.checked = fromLeo();
+  leo.onchange = () => { store(LEO_KEY, leo.checked ? '1' : '0'); onChange(); };
+  const sync = () => { ispLabel.hidden = box.checked; leoLabel.hidden = !box.checked; };
+  sync();       // Isp prices the mass view only; LEO start shifts the delta-V view only
+  box.onchange = () => { store(DV_KEY, box.checked ? '1' : '0'); sync(); onChange(); };
   isp.onchange = () => { store(ISP_KEY, isp.value.trim()); onChange(); };
-  holder.append(label, ispLabel);
+  holder.append(label, leoLabel, ispLabel);
 }
 function ispPlaceholder(choice, data) {
   const isp = document.getElementById('frontIsp');
@@ -189,13 +208,15 @@ function layoutFor(t, yTitle, extra = {}) {
 
 async function show(choice) {
   document.getElementById('frontHelp').textContent = (choice === ALL ? HELP.all : HELP.model) +
-    (showDeltaV() ? ' Delta-V view: the total delta-V of each trajectory; the least delta-V is the most mass left.'
+    (showDeltaV() ? ' Delta-V view: the total delta-V of each trajectory; the least delta-V is the most mass left.' +
+                     (fromLeo() ? ` Chemical delta-V counted from a 200 km circular Earth orbit (+${LEO_DV.toFixed(2)} km/s over ` +
+                                  'Earth escape); DFD still from Earth escape.' : ' Counted from Earth escape (C3 = 0).')
                    : (ispOf({ counts: 'Isp 350 s' }) !== 350 ? ` Chemical mass re-priced at Isp ${ispOf({ counts: 'Isp 350 s' })} s.` : ''));
   return choice === ALL ? drawAll() : drawFronts(choice);
 }
 
 const hoverOf = (model, data, key) => p =>
-  `<b>${model}</b> · ${p.seq}<br>${dvOf(p[key], data).toFixed(2)} km/s delta-V<br>${fmtPct(fracAt(p[key], data))} left ${shownAs(data)} (Isp ${ispOf(data).toLocaleString()} s)<br>${years(p.tof_days).toFixed(2)} yr` +
+  `<b>${model}</b> · ${p.seq}<br>${dvOf(p[key], data).toFixed(2)} km/s delta-V${leoAdds(data) ? ' from LEO' : ''}<br>${fmtPct(fracAt(p[key], data))} left ${shownAs(data)} (Isp ${ispOf(data).toLocaleString()} s)<br>${years(p.tof_days).toFixed(2)} yr` +
   (p.vinf_arrival != null ? `<br>arrival v∞ ${p.vinf_arrival.toFixed(2)} km/s` : '');
 
 // Every model's combined front on one chart.
@@ -298,7 +319,7 @@ async function drawFronts(model) {
     yshift: 14, xanchor: 'left', font: { size: 11, color: t.ink2 },
   }));
 
-  Plotly.react(plot, traces, layoutFor(t, dv ? `Delta-V, ${shownAs(data)} (km/s)`
+  Plotly.react(plot, traces, layoutFor(t, dv ? `Delta-V${leoAdds(data) ? ' from 200 km LEO' : ' from Earth escape'}, ${shownAs(data)} (km/s)`
                                    : `Mass left ${shownAs(data)} (% of launch)` +
                                      (ispOf(data) !== ownIsp(data) ? ` at Isp ${ispOf(data).toLocaleString()} s` : ''), { annotations }),
                { displayModeBar: false, responsive: true });
